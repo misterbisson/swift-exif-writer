@@ -501,23 +501,24 @@ final class XMPInFilesTests: XCTestCase {
         }
     }
 
-    /// A HEIC with no EXIF is still refused, whatever its packet states,
-    /// and nothing of it is changed. Its packet's position can be read, and
-    /// taken out.
-    func testAHEICWithNoEXIFIsStillRefused() throws {
+    /// **A HEIC with no EXIF is given an item**, and its packet's position
+    /// is changed with it, as one with EXIF has both changed. Its packet's
+    /// position can be read, and taken out, which adds nothing.
+    func testAHEICWithNoEXIFIsGivenOneAndItsPacketChangedToo() throws {
         let packet = XMPFixture(style: .imageIO)
         let before = HEICFixture(noExif: true, packet: packet.bytes()).bytes()
         assertSame(try ExifGPS.position(in: Data(before), as: .heic), whitney)
-        XCTAssertThrowsError(try set(bixby, before, .heic)) {
-            XCTAssertEqual($0 as? ExifWriterError, .unsupported("a HEIC with no EXIF"))
-        }
-        let scratch = try Scratch(before, extension: "heic")
-        XCTAssertThrowsError(try ExifGPS.setPosition(bixby, inFileAt: scratch.url, as: .heic))
-        XCTAssertEqual([UInt8](try Data(contentsOf: scratch.url)), before)
+
+        let placed = try set(bixby, before, .heic)
+        let stated = try ExifGPS.positions(in: Data(placed), as: .heic)
+        assertSame(stated.exif, bixby)
+        assertSame(stated.xmp, bixby)
+        XCTAssertEqual(try Read.items(placed)[1], HEICFixture.picture)
 
         let cleared = try set(nil, before, .heic)
         XCTAssertEqual(said(try Read.items(cleared)[3]), packet.stating(nil).text())
         XCTAssertEqual(try Read.items(cleared)[1], HEICFixture.picture)
+        XCTAssertEqual(Set(try Read.items(cleared).keys), Set(try Read.items(before).keys), "no item added")
     }
 
     // MARK: - Two edits as one

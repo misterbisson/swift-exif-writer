@@ -225,6 +225,8 @@ struct Sample {
         Sample(name: "HEIC ImageIO wrote", container: .heic, bytes: drawn("drawn")),
         Sample(name: "HEIC ImageIO wrote with a camera's position", container: .heic,
                bytes: drawn("drawn-camera")),
+        Sample(name: "HEIC ImageIO wrote with no metadata", container: .heic, bytes: drawn("drawn-bare")),
+        Sample(name: "HEIC with no EXIF, by hand", container: .heic, bytes: HEICFixture(noExif: true).bytes()),
     ] + withPackets
 
     private static let lightroom = XMPFixture(style: .lightroom, padding: 17)

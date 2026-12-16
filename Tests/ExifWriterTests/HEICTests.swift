@@ -156,14 +156,104 @@ final class HEICTests: XCTestCase {
 
     // MARK: - What is refused
 
-    /// **A HEIC with no EXIF item is refused**, and nothing is written.
-    /// Taking a position out of one changes nothing.
-    func testAFileWithNoExifIsRefused() throws {
+    /// **Taking a position out of a HEIC with no EXIF changes nothing.**
+    func testTakingNothingOutOfAFileWithNoExif() throws {
         let bytes = HEICFixture(noExif: true).bytes()
         XCTAssertNil(try position(bytes))
         XCTAssertEqual(try set(nil, in: bytes), bytes)
+    }
+
+    // MARK: - A HEIC with no EXIF
+
+    /// The item a write added: its id and its bytes.
+    private func added(_ before: [UInt8], _ after: [UInt8]) throws -> (id: Int, bytes: [UInt8]) {
+        let was = try Read.items(before)
+        let now = try Read.items(after)
+        let ids = Set(now.keys).subtracting(was.keys)
+        guard ids.count == 1, let id = ids.first else { throw ExifWriterError.malformed("added \(ids.count) items") }
+        return (id, now[id]!)
+    }
+
+    /// **A HEIC with no EXIF is given an item that holds the position**, in
+    /// every layout, and nothing already in the file moves within it: each
+    /// item is the bytes it was, the boxes add up, and the item's bytes are
+    /// a data box of their own at the end.
+    func testAFileWithNoExifIsGivenAnItem() throws {
+        for (name, fixture) in layouts {
+            var fixture = fixture
+            fixture.noExif = true
+            for gainMap in [false, true] {
+                fixture.gainMap = gainMap
+                let label = gainMap ? "\(name), with a gain map" : name
+                let before = fixture.bytes()
+                let after = try set(bixby, in: before)
+                assertSame(try position(after), bixby, label)
+
+                let was = try Read.items(before)
+                let now = try Read.items(after)
+                for (id, bytes) in was { XCTAssertEqual(now[id], bytes, "item \(id), \(label)") }
+                let item = try added(before, after)
+                XCTAssertEqual(Array(item.bytes.prefix(10)), HEICFile.exifPrefix, label)
+
+                let boxesBefore = try Read.boxes(before)
+                let boxesAfter = try Read.boxes(after)
+                XCTAssertEqual(boxesAfter.map(\.type), boxesBefore.map(\.type) + ["mdat"], label)
+                XCTAssertEqual(boxesAfter.map(\.size).reduce(0, +), after.count, label)
+                XCTAssertEqual(boxesAfter.last?.size, item.bytes.count + 8, label)
+                for (was, now) in zip(boxesBefore, boxesAfter) where was.type != "meta" {
+                    XCTAssertEqual(now.size, was.size, "\(was.type), \(label)")
+                }
+                // The bytes before `meta`, and those after it up to the new
+                // data box, are the bytes they were.
+                let meta = try XCTUnwrap(HEICFile.boxes(before, in: 0..<before.count).first { $0.type == "meta" })
+                let grew = try XCTUnwrap(boxesAfter.first { $0.type == "meta" }).size - meta.size
+                XCTAssertEqual(Array(after[..<meta.start]), Array(before[..<meta.start]), label)
+                XCTAssertEqual(Array(after[(meta.end + grew)..<(before.count + grew)]), Array(before[meta.end...]), label)
+            }
+        }
+    }
+
+    /// **The item describes the picture**, as the one ImageIO writes does,
+    /// so it is the picture's own EXIF and not another's.
+    func testTheItemDescribesThePicture() throws {
+        let before = HEICFixture(noExif: true, gainMap: true).bytes()
+        let after = try set(bixby, in: before)
+        let id = try added(before, after).id
+        let structure = try XCTUnwrap(try HEICFile.exifStructure(in: after))
+        XCTAssertEqual(Array(try XCTUnwrap(try Read.items(after)[id]).dropFirst(10)), structure)
+    }
+
+    /// Once given one, it is moved and taken out as any EXIF is, and the
+    /// file grows no more.
+    func testAnAddedItemIsWrittenAsAnyIs() throws {
+        for (name, fixture) in layouts {
+            var fixture = fixture
+            fixture.noExif = true
+            let once = try set(bixby, in: fixture.bytes())
+            let twice = try set(lonePine, in: once)
+            assertSame(try position(twice), lonePine, name)
+            XCTAssertEqual(twice.count, once.count, name)
+            let cleared = try set(nil, in: twice)
+            XCTAssertNil(try position(cleared), name)
+            assertSame(try position(try set(bixby, in: cleared)), bixby, name)
+        }
+    }
+
+    /// **A HEIC that has EXIF is not given a second.**
+    func testEXIFIsNotAddedTwice() throws {
+        XCTAssertThrowsError(try HEICFile.addingExif(Fixture().bytes(), in: HEICFixture().bytes())) {
+            XCTAssertEqual($0 as? ExifWriterError, .unsupported("a HEIC that has EXIF already"))
+        }
+    }
+
+    /// **A HEIC whose last box runs to the end of the file is refused**:
+    /// nothing can go after it.
+    func testALastBoxThatRunsToTheEndIsRefused() throws {
+        var bytes = HEICFixture(noExif: true).bytes()
+        let mdat = try XCTUnwrap(HEICFile.boxes(bytes, in: 0..<bytes.count).last)
+        bytes.replaceSubrange(mdat.start..<mdat.start + 4, with: [0, 0, 0, 0])
         XCTAssertThrowsError(try set(bixby, in: bytes)) {
-            XCTAssertEqual($0 as? ExifWriterError, .unsupported("a HEIC with no EXIF"))
+            XCTAssertEqual($0 as? ExifWriterError, .unsupported("a HEIC whose last box runs to the end of the file"))
         }
     }
 

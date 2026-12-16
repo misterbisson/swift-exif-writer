@@ -60,6 +60,7 @@ final class ImageIOTests: XCTestCase {
         Kind(name: "PNG with no metadata", container: .png, bare: true),
         Kind(name: "HEIC", container: .heic, drawn: "drawn"),
         Kind(name: "HEIC with a camera's position", container: .heic, camera: true, drawn: "drawn-camera"),
+        Kind(name: "HEIC with no metadata", container: .heic, bare: true, drawn: "drawn-bare"),
         Kind(name: "TIFF with the position in its packet too", camera: true, inPacket: true),
         Kind(name: "TIFF with the position in a packet with no room", camera: true, inPacket: true,
              packetHasNoRoom: true),
@@ -458,8 +459,11 @@ final class ImageIOTests: XCTestCase {
             try ExifGPS.setPosition(sydney, inFileAt: scratch.url, as: kind.container)
             let after = try ExifTool.everything(scratch.url)
             assertSame(try ExifTool.position(scratch.url), sydney, kind.name, accuracy: 1e-7)
-            XCTAssertEqual(ExifTool.differing(ExifTool.withoutPosition(after),
-                                              ExifTool.withoutPosition(before)), [], kind.name)
+            // A HEIC ImageIO wrote with no metadata is given EXIF, and with
+            // it a byte order.
+            let fresh = kind.bare && kind.container == .heic
+            XCTAssertEqual(ExifTool.differing(ExifTool.withoutPosition(after, fresh: fresh),
+                                              ExifTool.withoutPosition(before, fresh: fresh)), [], kind.name)
             XCTAssertNotNil(after["ImageDataHash"], kind.name)
         }
     }

@@ -46,8 +46,11 @@ final class ExifToolTests: XCTestCase {
 
             try ExifGPS.setPosition(nil, inFileAt: file.url, as: sample.container)
             let cleared = try ExifTool.everything(file.url)
-            XCTAssertEqual(ExifTool.differing(ExifTool.withoutPosition(cleared),
-                                              ExifTool.withoutPosition(before)), [], sample.name)
+            // A HEIC given EXIF keeps its item, saying nothing, once the
+            // position is out: an item isn't taken out of a HEIC.
+            let kept = fresh && sample.container == .heic
+            XCTAssertEqual(ExifTool.differing(ExifTool.withoutPosition(cleared, fresh: kept),
+                                              ExifTool.withoutPosition(before, fresh: kept)), [], sample.name)
             XCTAssertNil(try ExifTool.position(file.url), sample.name)
         }
     }

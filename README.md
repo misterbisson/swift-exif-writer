@@ -156,7 +156,10 @@ cut out.
   An iPhone's HEIC holds a second packet for its HDR gain map, often listed
   first, and ImageIO reads the primary's. One that describes no picture in
   particular is taken where it is the only one, and two for the picture are
-  refused.
+  refused. This library makes no packet for a HEIC that has none, but a
+  caller that has one to give can add it (`HEICFile.addingPacket`), as an
+  EXIF item is added: an item that says it holds `application/rdf+xml` and
+  describes the picture, as ImageIO lists one.
 - **In a TIFF** the packet is changed where it lies when it fits: a packet
   ends in white space for the purpose, and a shorter position leaves more
   of it. Where it does not fit, the packet is written again at the end of
@@ -340,11 +343,13 @@ read.
   no metadata at all. It reads the position, the same decoded picture and
   the same properties. And on a TIFF, a PNG and a HEIC whose packet ImageIO
   wrote with the position in it: after each write ImageIO still reads what
-  else the packet says, moved or not.
+  else the packet says, moved or not. A HEIC ImageIO wrote with no metadata,
+  given a packet, is read with that packet and the same picture.
 - **A HEIC's layouts**, on boxes built by hand: EXIF before the picture and
   after it, the item list before the data and after it, each version of
   the box that holds the offsets, offsets from a base, eight-byte offsets,
-  a 64-bit data box, each with no EXIF to be given an item.
+  a 64-bit data box, each with no EXIF to be given an item, and with no
+  packet to be given one.
 
 The HEICs kept here were written by ImageIO: three small ones beside the
 tests, and a 24 megapixel one converted from a camera's JPEG. **Sixteen

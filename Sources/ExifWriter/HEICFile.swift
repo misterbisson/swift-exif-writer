@@ -16,7 +16,8 @@ import Foundation
 /// it sits further along, the box it lies in is given its new length, and
 /// every offset in `iloc` that pointed past it is moved by the difference.
 /// Every other item's bytes are carried across as they were. A HEIC with no
-/// EXIF is given an item (`adding`).
+/// EXIF is given an item (`adding`), and one with no packet can be given
+/// one (`addingPacket`).
 ///
 /// **Which packet, and which EXIF, is the picture's own**: the item that
 /// describes the primary picture (`pitm`) by a `cdsc` reference. A phone's
@@ -450,11 +451,21 @@ enum HEICFile {
     /// writes: the length of a prefix, six, and the prefix.
     static let exifPrefix: [UInt8] = [0, 0, 0, 6] + [UInt8]("Exif".utf8) + [0, 0]
 
+    /// **The same HEIC given an XMP packet**, `packet`, where it has none for
+    /// its picture: a `mime` item that says it holds `application/rdf+xml`,
+    /// as ImageIO lists one, added as an EXIF item is (`adding`). This
+    /// library makes no packet of its own for a file that has none; this is
+    /// for a caller that has one to give.
+    static func addingPacket(_ packet: [UInt8], in bytes: [UInt8]) throws -> [UInt8] {
+        guard try packetItem(bytes) == nil else { throw ExifWriterError.unsupported("a HEIC that has an XMP packet already") }
+        return try adding("mime", saying: "application/rdf+xml", holding: packet, in: bytes)
+    }
+
     // MARK: An item added
 
     /// **The file with an item added**, of `type`, holding `payload`, and
     /// describing the primary picture, as ExifTool adds one and as ImageIO
-    /// lays one out:
+    /// lays one out. `content` is what a `mime` item says it holds:
     ///
     /// - an entry in `iinf`, hidden as ImageIO marks a metadata item, under
     ///   the next free id;
@@ -469,7 +480,8 @@ enum HEICFile {
     /// primary picture, an item whose bytes lie inside `meta` itself, a last
     /// box that runs to the end of the file, an id or offset too large for
     /// the room the boxes give it.
-    private static func adding(_ type: String, holding payload: [UInt8], in bytes: [UInt8]) throws -> [UInt8] {
+    private static func adding(_ type: String, saying content: String? = nil, holding payload: [UInt8],
+                               in bytes: [UInt8]) throws -> [UInt8] {
         let layout = try layout(bytes)
         guard let primary = layout.primary else { throw ExifWriterError.unsupported("a HEIC that names no primary picture") }
         guard let meta = layout.top.first(where: { $0.type == "meta" }), !meta.toTheEnd,
@@ -493,6 +505,7 @@ enum HEICFile {
         var entry: [UInt8] = [wideID ? 3 : 2, 0, 0, 1]
         entry += try self.bytes(id, wideID ? 4 : 2)
         entry += [0, 0] + [UInt8](type.utf8) + [0]
+        if let content { entry += [UInt8](content.utf8) + [0] }
         var list = Array(bytes[iinf.body])
         let countWidth = list[0] == 0 ? 2 : 4
         list.replaceSubrange(4..<4 + countWidth, with: try self.bytes(big(list, 4, countWidth) + 1, countWidth))

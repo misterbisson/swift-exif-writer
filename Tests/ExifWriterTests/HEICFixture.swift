@@ -27,6 +27,8 @@ struct HEICFixture {
     var largeData = false
     /// Leave the EXIF item out altogether.
     var noExif = false
+    /// Leave the picture's packet out altogether.
+    var noPacket = false
     /// The XMP packet, which is the third item and lies last.
     var packet: [UInt8] = HEICFixture.notes
     /// Add a second packet, item 4, for a gain map picture, item 5, as an
@@ -57,8 +59,9 @@ struct HEICFixture {
         brands += [UInt8]("mif1heic".utf8)
         let ftyp = box("ftyp", brands)
         // The items in the order they lie in the data box.
-        var lying: [(id: Int, bytes: [UInt8])] = [(1, Self.picture), (3, packet)]
-        if !noExif { lying.insert((2, payload), at: exifLast ? 2 : 0) }
+        var lying: [(id: Int, bytes: [UInt8])] = [(1, Self.picture)]
+        if !noPacket { lying.append((3, packet)) }
+        if !noExif { lying.insert((2, payload), at: exifLast ? lying.count : 0) }
         if gainMap { lying = [(4, Self.gainMapNotes), (5, Self.gainMapPicture)] + lying }
 
         func meta(_ dataStart: Int) -> [UInt8] {
@@ -86,19 +89,19 @@ struct HEICFixture {
                 iloc += number(based ? offset - dataStart : offset, size)
                 iloc += number(length, size)
             }
-            var infe = entry(1, "hvc1") + entry(3, "mime")
+            var infe = entry(1, "hvc1") + (noPacket ? [] : entry(3, "mime"))
             if !noExif { infe += entry(2, "Exif") }
             if gainMap { infe = entry(4, "mime") + entry(5, "hvc1") + infe }
             let full: [UInt8] = [0, 0, 0, 0]
             var listed = full
-            listed += number((noExif ? 2 : 3) + (gainMap ? 2 : 0), 2)
+            listed += number(1 + (noExif ? 0 : 1) + (noPacket ? 0 : 1) + (gainMap ? 2 : 0), 2)
             listed += infe
             var handler: [UInt8] = full + full
             handler += [UInt8]("pict".utf8)
             handler += [UInt8](repeating: 0, count: 13)
             var references = full
-            references += box("cdsc", [0, 2, 0, 1, 0, 1])
-            if packetDescribes { references += box("cdsc", [0, 3, 0, 1, 0, 1]) }
+            if !noExif { references += box("cdsc", [0, 2, 0, 1, 0, 1]) }
+            if packetDescribes, !noPacket { references += box("cdsc", [0, 3, 0, 1, 0, 1]) }
             if gainMap { references += box("cdsc", [0, 4, 0, 1, 0, 5]) }
             var body = full
             body += box("hdlr", handler)

@@ -450,6 +450,29 @@ final class ImageIOTests: XCTestCase {
         return copy
     }
 
+    /// **A HEIC ImageIO wrote with no metadata, given a packet**, is read
+    /// by ImageIO as the picture's own, and its picture as it was.
+    func testImageIOReadsAPacketGivenToAHEIC() throws {
+        let bytes = Sample.drawn("drawn-bare")
+        XCTAssertNil(try HEICFile.packet(in: bytes), "premise: ImageIO gave it none")
+        let packet = """
+            <?xpacket begin="\u{FEFF}" id="W5M0MpCehiHzreSzNTczkc9d"?>
+            <x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+            <rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:Rating="3" \
+            xmp:CreatorTool="ExifWriter"/>
+            </rdf:RDF></x:xmpmeta>
+            <?xpacket end="w"?>
+            """
+        let before = try Scratch(bytes, extension: "heic")
+        let after = try Scratch(try HEICFile.addingPacket([UInt8](packet.utf8), in: bytes), extension: "heic")
+        let seen = try see(after.url)
+        XCTAssertEqual(seen.creator, "ExifWriter")
+        XCTAssertEqual(seen.pixels, try see(before.url).pixels)
+        let source = try XCTUnwrap(CGImageSourceCreateWithURL(after.url as CFURL, nil))
+        let metadata = try XCTUnwrap(CGImageSourceCopyMetadataAtIndex(source, 0, nil))
+        XCTAssertEqual(CGImageMetadataCopyStringValueWithPath(metadata, nil, "xmp:Rating" as CFString) as String?, "3")
+    }
+
     /// ExifTool and ImageIO agree about a file this library wrote, on files
     /// a real writer laid out.
     func testExifToolAgreesOnFilesImageIOWrote() throws {

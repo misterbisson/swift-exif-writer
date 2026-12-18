@@ -46,8 +46,11 @@ final class ExifToolTests: XCTestCase {
 
             try ExifGPS.setPosition(nil, inFileAt: file.url, as: sample.container)
             let cleared = try ExifTool.everything(file.url)
-            XCTAssertEqual(ExifTool.differing(ExifTool.withoutPosition(cleared),
-                                              ExifTool.withoutPosition(before)), [], sample.name)
+            // A HEIC given EXIF keeps its item, saying nothing, once the
+            // position is out: an item isn't taken out of a HEIC.
+            let kept = fresh && sample.container == .heic
+            XCTAssertEqual(ExifTool.differing(ExifTool.withoutPosition(cleared, fresh: kept),
+                                              ExifTool.withoutPosition(before, fresh: kept)), [], sample.name)
             XCTAssertNil(try ExifTool.position(file.url), sample.name)
         }
     }
@@ -225,6 +228,8 @@ struct Sample {
         Sample(name: "HEIC ImageIO wrote", container: .heic, bytes: drawn("drawn")),
         Sample(name: "HEIC ImageIO wrote with a camera's position", container: .heic,
                bytes: drawn("drawn-camera")),
+        Sample(name: "HEIC ImageIO wrote with no metadata", container: .heic, bytes: drawn("drawn-bare")),
+        Sample(name: "HEIC with no EXIF, by hand", container: .heic, bytes: HEICFixture(noExif: true).bytes()),
     ] + withPackets
 
     private static let lightroom = XMPFixture(style: .lightroom, padding: 17)

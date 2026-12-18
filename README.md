@@ -50,7 +50,7 @@ Swift, checked against ExifTool.
 | --- | --- |
 | TIFF | Written and read |
 | PNG | Written and read |
-| HEIC | Written and read, where the file already has EXIF |
+| HEIC | Written and read, and given EXIF where it has none |
 
 The caller says which format a file is. Most cameras' raw files are TIFF
 structures too, and nothing in their first bytes tells them from a TIFF, so
@@ -124,6 +124,16 @@ pointed past the EXIF is moved by the difference. That is how ExifTool does
 it. Every other item is carried across as the bytes it was. An AVIF is laid
 out the same way and has not been tried.
 
+**A HEIC with no EXIF is given an item**, as ExifTool gives one: an entry in
+the item list, hidden as ImageIO marks a metadata item, a `cdsc` reference
+saying it describes the primary picture, and an entry in the item locations
+pointing at its bytes, which go last in the file in a data box of their
+own. The box that lists the items grows by those three entries, and every
+offset that pointed past it moves by as much. No item's bytes move within
+the file. The item holds the position and the GPS block's version, and
+nothing else. ImageIO writes such a HEIC when it is given a picture with no
+metadata, or with an XMP packet alone (measured on macOS 27, 2026-12-16).
+
 ### The XMP packet
 
 The packet is not parsed into a tree and written out again, which would
@@ -146,7 +156,10 @@ cut out.
   An iPhone's HEIC holds a second packet for its HDR gain map, often listed
   first, and ImageIO reads the primary's. One that describes no picture in
   particular is taken where it is the only one, and two for the picture are
-  refused.
+  refused. This library makes no packet for a HEIC that has none, but a
+  caller that has one to give can add it (`HEICFile.addingPacket`), as an
+  EXIF item is added: an item that says it holds `application/rdf+xml` and
+  describes the picture, as ImageIO lists one.
 - **In a TIFF** the packet is changed where it lies when it fits: a packet
   ends in white space for the purpose, and a shorter position leaves more
   of it. Where it does not fit, the packet is written again at the end of
@@ -296,9 +309,12 @@ read.
   brought one out with its latitude and without its longitude, whoever had
   written it. A TIFF and a HEIC come through the same copy with their
   position intact.
-- **A HEIC with no EXIF at all is refused.** Giving it some means adding an
-  item, which this does not do yet. Every HEIC a camera or ImageIO writes
-  has EXIF. A HEIC that holds a sequence of pictures is refused too.
+- **A HEIC the item can't be added to is refused**: one that names no
+  primary picture, one whose last box runs to the end of the file, or one
+  with an item's bytes inside the boxes that list items. Taking the position
+  out of EXIF that said nothing else leaves the item saying nothing, because
+  this does not take an item out. A HEIC that holds a sequence of pictures
+  is refused too.
 - **BigTIFF is refused**, and so is a file that would pass 4 GB.
 - **It is a writer, not a scrubber.** A block that was replaced and was not
   the last thing in the file stays in the bytes, unreferenced. So does a
@@ -327,13 +343,15 @@ read.
   no metadata at all. It reads the position, the same decoded picture and
   the same properties. And on a TIFF, a PNG and a HEIC whose packet ImageIO
   wrote with the position in it: after each write ImageIO still reads what
-  else the packet says, moved or not.
+  else the packet says, moved or not. A HEIC ImageIO wrote with no metadata,
+  given a packet, is read with that packet and the same picture.
 - **A HEIC's layouts**, on boxes built by hand: EXIF before the picture and
   after it, the item list before the data and after it, each version of
   the box that holds the offsets, offsets from a base, eight-byte offsets,
-  a 64-bit data box.
+  a 64-bit data box, each with no EXIF to be given an item, and with no
+  packet to be given one.
 
-The HEICs kept here were written by ImageIO: two small ones beside the
+The HEICs kept here were written by ImageIO: three small ones beside the
 tests, and a 24 megapixel one converted from a camera's JPEG. **Sixteen
 iPhone HEICs** (iPhone XS to iPhone 17 Pro Max, iOS 13 to 26, each later
 written into by Lightroom Classic, and most holding a gain map's packet

@@ -15,7 +15,9 @@ import Foundation
 /// what ExifTool does: the item is replaced where it lies, everything after
 /// it sits further along, the box it lies in is given its new length, and
 /// every offset in `iloc` that pointed past it is moved by the difference.
-/// Every other item's bytes are carried across as they were.
+/// Every other item's bytes are carried across as they were. A HEIC with no
+/// EXIF is given an item (`adding`), and one with no packet can be given
+/// one (`addingPacket`).
 ///
 /// **Which packet, and which EXIF, is the picture's own**: the item that
 /// describes the primary picture (`pitm`) by a `cdsc` reference. A phone's
@@ -133,9 +135,8 @@ enum HEICFile {
 
         private var reserved = 0
 
-        /// The box's body again. The same length as it was read at, since
-        /// nothing here changes how many items there are or how wide a
-        /// field is.
+        /// The box's body again: the same length as it was read at where no
+        /// item was added, since nothing here changes how wide a field is.
         func body() throws -> [UInt8] {
             var out: [UInt8] = [UInt8(version)] + flags
             out.append(UInt8(offsetSize << 4 | lengthSize))
@@ -420,8 +421,11 @@ enum HEICFile {
 
     private static func settingExif(_ position: GPSPosition?, in bytes: [UInt8]) throws -> [UInt8]? {
         guard let found = try exifItem(bytes) else {
+            // **A HEIC with no EXIF is given an item** holding the position
+            // and nothing else, as a PNG with none is given a chunk.
             guard position != nil else { return nil }
-            throw ExifWriterError.unsupported("a HEIC with no EXIF")
+            let seed = GPSBlock.seed()
+            return try addingExif(GPSBlock.plan(ArrayStore(bytes: seed), setting: position).applied(to: seed), in: bytes)
         }
         let tiff = try structure(found, bytes)
         let held = Array(bytes[tiff])
@@ -432,6 +436,134 @@ enum HEICFile {
         let structure = edit.leavesNothing ? GPSBlock.empty() : edit.applied(to: held)
         return try replacing(found, "EXIF", with: Array(bytes[found.payload.lowerBound..<tiff.lowerBound]) + structure,
                              in: bytes)
+    }
+
+    /// **The same HEIC given an EXIF item that holds `structure`**, a TIFF
+    /// structure, where it has none for its picture. Nothing already in the
+    /// file changes but the boxes that list items, which grow by one each,
+    /// and the offsets that point past them (`adding`).
+    static func addingExif(_ structure: [UInt8], in bytes: [UInt8]) throws -> [UInt8] {
+        guard try exifItem(bytes) == nil else { throw ExifWriterError.unsupported("a HEIC that has EXIF already") }
+        return try adding("Exif", holding: exifPrefix + structure, in: bytes)
+    }
+
+    /// What comes before the TIFF structure in an EXIF item that ImageIO
+    /// writes: the length of a prefix, six, and the prefix.
+    static let exifPrefix: [UInt8] = [0, 0, 0, 6] + [UInt8]("Exif".utf8) + [0, 0]
+
+    /// **The same HEIC given an XMP packet**, `packet`, where it has none for
+    /// its picture: a `mime` item that says it holds `application/rdf+xml`,
+    /// as ImageIO lists one, added as an EXIF item is (`adding`). This
+    /// library makes no packet of its own for a file that has none; this is
+    /// for a caller that has one to give.
+    static func addingPacket(_ packet: [UInt8], in bytes: [UInt8]) throws -> [UInt8] {
+        guard try packetItem(bytes) == nil else { throw ExifWriterError.unsupported("a HEIC that has an XMP packet already") }
+        return try adding("mime", saying: "application/rdf+xml", holding: packet, in: bytes)
+    }
+
+    // MARK: An item added
+
+    /// **The file with an item added**, of `type`, holding `payload`, and
+    /// describing the primary picture, as ExifTool adds one and as ImageIO
+    /// lays one out. `content` is what a `mime` item says it holds:
+    ///
+    /// - an entry in `iinf`, hidden as ImageIO marks a metadata item, under
+    ///   the next free id;
+    /// - a `cdsc` reference in `iref` from it to the primary picture, and an
+    ///   `iref` where there was none;
+    /// - an entry in `iloc` for its bytes, which go last in the file, in a
+    ///   data box of their own, so no item's bytes move within the file.
+    ///
+    /// The `meta` box grows by what those three grew by, and every offset
+    /// that pointed past it moves by as much. A file laid out in a way that
+    /// can't take that is refused, and nothing is written: one that names no
+    /// primary picture, an item whose bytes lie inside `meta` itself, a last
+    /// box that runs to the end of the file, an id or offset too large for
+    /// the room the boxes give it.
+    private static func adding(_ type: String, saying content: String? = nil, holding payload: [UInt8],
+                               in bytes: [UInt8]) throws -> [UInt8] {
+        let layout = try layout(bytes)
+        guard let primary = layout.primary else { throw ExifWriterError.unsupported("a HEIC that names no primary picture") }
+        guard let meta = layout.top.first(where: { $0.type == "meta" }), !meta.toTheEnd,
+              layout.top.last?.toTheEnd == false else {
+            throw ExifWriterError.unsupported("a HEIC whose last box runs to the end of the file")
+        }
+        var locations = layout.locations
+        for item in locations.items where item.inTheFile {
+            for extent in item.extents where meta.start..<meta.end ~= item.base + extent.offset {
+                throw ExifWriterError.unsupported("an item whose bytes lie among the boxes that list items")
+            }
+        }
+        let children = try boxes(bytes, in: meta.body.lowerBound + 4..<meta.end)
+        guard let iinf = children.first(where: { $0.type == "iinf" }) else {
+            throw ExifWriterError.malformed("a HEIC with no list of its items")
+        }
+        let id = (layout.listed.map(\.id) + locations.items.map(\.id)).max().map { $0 + 1 } ?? 1
+
+        // The entry in `iinf`, version 2 where the id fits 16 bits.
+        let wideID = id > 0xFFFF
+        var entry: [UInt8] = [wideID ? 3 : 2, 0, 0, 1]
+        entry += try self.bytes(id, wideID ? 4 : 2)
+        entry += [0, 0] + [UInt8](type.utf8) + [0]
+        if let content { entry += [UInt8](content.utf8) + [0] }
+        var list = Array(bytes[iinf.body])
+        let countWidth = list[0] == 0 ? 2 : 4
+        list.replaceSubrange(4..<4 + countWidth, with: try self.bytes(big(list, 4, countWidth) + 1, countWidth))
+        let newIinf = try box("iinf", list + box("infe", entry))
+
+        // The reference, in the `iref` there is or a new one.
+        let iref = children.first(where: { $0.type == "iref" })
+        let refVersion = iref.map { Int(bytes[$0.body.lowerBound]) } ?? (id > 0xFFFF || primary > 0xFFFF ? 1 : 0)
+        let refWidth = refVersion == 0 ? 2 : 4
+        let reference = try box("cdsc", self.bytes(id, refWidth) + self.bytes(1, 2) + self.bytes(primary, refWidth))
+        let newIref = try box("iref", (iref.map { Array(bytes[$0.body]) } ?? [UInt8(refVersion), 0, 0, 0]) + reference)
+
+        // `iloc`, once with an entry the size the new one will be, to learn
+        // how far `meta` grows and so where its bytes will lie.
+        guard locations.version == 2 || id <= 0xFFFF else {
+            throw ExifWriterError.unsupported("an item id too large for the item location box")
+        }
+        func located(at offset: Int) -> Locations.Item {
+            let base = locations.offsetSize == 0 ? offset : 0
+            return Locations.Item(id: id, method: 0, reference: 0, base: base,
+                                  extents: [.init(index: 0, offset: offset - base, length: payload.count)])
+        }
+        guard locations.offsetSize > 0 || locations.baseSize > 0, locations.lengthSize > 0 else {
+            throw ExifWriterError.unsupported("an item location box with no room for where an item lies")
+        }
+        var trial = locations
+        trial.items.append(located(at: 0))
+        let ilocGrowth = try trial.body().count - layout.iloc.body.count
+        let growth = (newIinf.count - iinf.size) + (newIref.count - (iref?.size ?? 0)) + ilocGrowth
+        try locations.shift(from: meta.end, by: growth)
+        locations.items.append(located(at: bytes.count + growth + 8))
+        let newIloc = try box("iloc", locations.body())
+
+        // `meta` again, each child as it was but the three.
+        var body = Array(bytes[meta.body.lowerBound..<meta.body.lowerBound + 4])
+        for child in children {
+            switch child.type {
+            case "iinf": body += newIinf + (iref == nil ? newIref : [])
+            case "iref": body += newIref
+            case "iloc": body += newIloc
+            default: body += bytes[child.start..<child.end]
+            }
+        }
+        let newMeta: [UInt8]
+        if meta.header == 16 {
+            newMeta = try self.bytes(1, 4) + [UInt8]("meta".utf8) + self.bytes(body.count + 16, 8) + body
+        } else {
+            newMeta = try box("meta", body)
+        }
+        guard newMeta.count == meta.size + growth else {
+            throw ExifWriterError.malformed("boxes that do not add up once an item is added")
+        }
+        return Array(bytes[..<meta.start]) + newMeta + Array(bytes[meta.end...]) + (try box("mdat", payload))
+    }
+
+    /// A box of `type` around `body`, its length in 32 bits.
+    private static func box(_ type: String, _ body: [UInt8]) throws -> [UInt8] {
+        try bytes(body.count + 8, 4) + [UInt8](type.utf8) + body
     }
 
     /// **The file with one item's bytes replaced by `written`**, which may
